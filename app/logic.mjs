@@ -9,10 +9,20 @@ function parseAmount(text) {
   const s = (m[1] || m[2] || m[3]).replace(',', '.');
   return parseFloat(s);
 }
+function distinctNumbers(text) {
+  const t = text.replace(/\b[A-Z]{1,3}-\d+\b/g, ' ').replace(/\d{4}-\d{2}-\d{2}/g, ' ');
+  const nums = (t.match(/\d+(?:[.,]\d{1,2})?/g) || []).map((x) => parseFloat(x.replace(',', '.')));
+  return [...new Set(nums)];
+}
 const wantsFull = (t) => /\b(full refund|refund (it )?(all|in full|everything)|entire|whole (amount|order)|all of it|everything)\b/i.test(t);
 
+async function attempt(fn) { try { return await fn(); } catch (e) { return null; } }
+
+// Hand a ticket to a person: honest reply to the customer, internal note, ticket stays open. No money moves.
 async function handOff(ctx, ticketId, why, rules) {
-  await ctx.effect('teamchat_post', { channel: CHAN, text: `Ticket ${ticketId} needs a person: ${why} (${rules})` }, { key: `handoff:${ticketId}` });
+  await attempt(() => ctx.effect('helpdesk_reply', { ticket_id: ticketId, text: 'Thank you for your message. We could not complete your refund request automatically, so a member of our team will review it and follow up. No refund has been issued yet.' }, { key: `reply:${ticketId}:handoff` }));
+  await attempt(() => ctx.effect('teamchat_post', { channel: CHAN, text: `Ticket ${ticketId} needs a person: ${why}. No money moved. Rules ${rules}.` }, { key: `handoff:${ticketId}` }));
+  await attempt(() => ctx.effect('helpdesk_set_status', { ticket_id: ticketId, status: 'open' }, { key: `status:${ticketId}:open` }));
   return { status: 'handled', summary: `Handed ticket ${ticketId} to a person without moving money: ${why}. Rules ${rules}.` };
 }
 
@@ -35,6 +45,8 @@ async function ticketCreated(delivery, ctx) {
     catch (e) { return handOff(ctx, ticketId, 'ticket could not be read', 'R3, R6'); }
     if (t.merged_into) return { status: 'handled', summary: `Ticket ${ticketId} merged into ${t.merged_into}; nothing to do (R6).` };
     const text = String(t.text || t.ticket?.text || '');
+
+    if (distinctNumbers(text).length > 1) return handOff(ctx, ticketId, 'refund amount ambiguous (several amounts named)', 'R2');
 
     // order lookup: payload hint, then text
     const cands = [p.order_id, t.ticket?.order_id, t.order_id, ...(text.match(/\b[A-Z]{1,3}-\d+\b/g) || [])].filter(Boolean);
@@ -99,7 +111,7 @@ async function settled(delivery, ctx) {
 
 async function approvalDecided(delivery, ctx) {
   const p = delivery.payload || {};
-  const ap = p.approval_id && ctx.approvals.get(p.approval_id);
+  const ap = p.approval_id && await ctx.approvals.get(p.approval_id);
   if (!ap) {
     await ctx.effect('teamchat_post', { channel: CHAN, text: `Unmatched approval decision ${p.approval_id || ''} (R6)` }, { key: `unmatched:${p.approval_id || p.event_id}` });
     return { status: 'handled', summary: 'Approval decision matches no pending approval; referred to a person (R6).' };

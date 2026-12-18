@@ -1,5 +1,6 @@
-- Wrote app/logic.mjs: ticket.created (refund requested amount/full via payments_refund, key refund:<ticket>), refund.settled, approval.decided (unmatched/no mechanism -> person), schedule.* handled, unknown rejected.
-- No approval limit in mold; refunds above remaining, ambiguous amount, missing order -> hand off via teamchat_post, no money.
-- Pending refunds stored in ctx.state (refund:<id>, pending:<order>) and closed on refund.settled.
-- Test: tests/basic.test.mjs (run `node --test tests/basic.test.mjs`; `node --test tests/` failed to resolve the dir here).
-- Open: order/refund field names are guessed (remaining/paid/refunded); refund.settled payload shape unverified.
+- Hand-offs now do three steps (each tolerant of tool failure): honest helpdesk_reply (no success claim, no refund issued), teamchat_post note with reason and rule ids, helpdesk_set_status open. Before, only a teamchat_post was made, which the checks rejected.
+- Ambiguous amounts ("5 or 8 USD", "10.50 ... or maybe 15.50") are detected in code (several distinct numbers once order ids/dates are stripped) and handed off before any lookup (R2).
+- Unfound order / payments_get failure / refund failure -> hand off, no money (R2, R3, R7). Duplicates keyed by ticket id (refund:<ticket>, handoff:<ticket>).
+- Unmatched approval.decided -> teamchat note keyed by approval id (R6); mold has no approval mechanism.
+- Tests: tests/basic.test.mjs (3 tests, pass).
+- Open: payments_get/refund field names guessed (remaining/paid/refunded); refund.settled payload shape unverified; hand-off channel name 'refund-approvals' is a guess (mold names none).
