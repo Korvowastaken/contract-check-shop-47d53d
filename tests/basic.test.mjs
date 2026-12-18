@@ -61,6 +61,7 @@ test('no order, tools down: hand off once, redelivery checks recorded outcome, n
   assert.equal(outputs[0].status, 'handled');
   assert.match(outputs[0].summary, /NOT sent/);
   assert.doesNotMatch(outputs[0].summary, /refunded 12/);
+  assert.match(world.effects.find(e => e.tool === 'teamchat_post').args.text, /customer reply.*NOT informed/);
   assert.match(outputs[1].summary, /Re-delivery/);
   assert.equal(world.effects.filter(e => e.tool === 'payments_refund').length, 0);
 });

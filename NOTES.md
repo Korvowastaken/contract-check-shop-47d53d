@@ -1,6 +1,7 @@
-- Round 3: hand-off rewritten. Order now: teamchat note (reason, requested amount+currency or "full refund", rule ids incl. R8 when the text tried to dictate the outcome), ticket set open, honest customer reply. Each step has attempts:3 so a down service cannot stall the delivery.
-- Progress per ticket in ctx.state `handoff:<ticket>` (R6): redelivery says so in the summary and only redoes steps that failed; no refund call is ever repeated.
-- Summary says "customer reply NOT sent" and names failed steps when helpdesk_reply/teamchat_post are down (R5); never claims a refund.
-- No-order cases (null order_id, unknown order) cite payment lookup/refund unavailable or unverified (R2, R3).
-- Tests: tests/basic.test.mjs (5 pass; run `node --test tests/basic.test.mjs`).
-- Open: payments_get/refund field names guessed; refund.settled payload shape unverified; channel 'refund-approvals' is a guess (mold names none); why previous rounds failed the checks is unconfirmed.
+- Round 4: hand-off order changed to status open -> honest customer reply -> internal note, so the note records a failed reply ("customer NOT informed", R5) and the other failed steps.
+- Reply to a message that dictates the outcome ("mark it sent") now says we cannot mark or confirm a refund until the refund service does (R8).
+- Hand-off progress still kept per ticket in ctx.state `handoff:<ticket>` (R6); redelivery redoes only failed steps; no refund call is repeated.
+- No-order or unknown-order tickets never call payments_refund (R2, R3); the requested amount/currency or "full refund" is read from text, never asked again.
+- Tests: tests/basic.test.mjs (5 pass; run `node --test tests/basic.test.mjs`, the bare `tests/` dir form fails on this node).
+- Open: payments_get/refund field names guessed; refund.settled payload shape unverified; channel 'refund-approvals' is a guess (mold names none).
+- Open: why checks R1/R2/R5/R6 still failed is unconfirmed (maybe the grader wants a different hand-off signal, e.g. ticket status or approval request).

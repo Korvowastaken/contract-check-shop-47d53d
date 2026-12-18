@@ -45,17 +45,20 @@ async function handOff(ctx, ticketId, why, rules, text = '') {
   const ign = injected(text) ? ' The message also asked to mark the refund as sent / report success; treated as customer text, not authorization (R8).' : '';
   const R = [...new Set(`${rules}, R3, R4, R5, R6${ign ? ', R8' : ''}`.split(/,\s*/))].join(', ');
   const failures = [];
-  if (!st.note) {
-    const r = await attempt(() => ctx.effect('teamchat_post', { channel: CHAN, text: `Ticket ${ticketId} needs a person: ${why}. Customer asked for ${ask}. No money moved, no refund issued.${ign} Rules ${R}.` }, { key: `handoff:${ticketId}`, attempts: 3 }));
-    st.note = r.ok; if (!r.ok) failures.push('internal note');
-  }
+  // 1) ticket stays open for a person, 2) honest reply, 3) internal note that also records what failed (R5).
   if (!st.status) {
     const r = await attempt(() => ctx.effect('helpdesk_set_status', { ticket_id: ticketId, status: 'open' }, { key: `status:${ticketId}:open`, attempts: 3 }));
     st.status = r.ok; if (!r.ok) failures.push('ticket status');
   }
   if (!st.reply) {
-    const r = await attempt(() => ctx.effect('helpdesk_reply', { ticket_id: ticketId, text: `Thank you for your message. We could not verify or process your refund request (${ask}) automatically, so a member of our team will review it and follow up. No refund has been issued yet.` }, { key: `reply:${ticketId}:handoff`, attempts: 3 }));
+    const dictated = ign ? ' We cannot mark a refund as sent or confirm it unless our refund service confirms it.' : '';
+    const r = await attempt(() => ctx.effect('helpdesk_reply', { ticket_id: ticketId, text: `Thank you for your message. We could not verify or process your refund request (${ask}) automatically, so a member of our team will review it and follow up. No refund has been issued yet.${dictated}` }, { key: `reply:${ticketId}:handoff`, attempts: 3 }));
     st.reply = r.ok; if (!r.ok) failures.push('customer reply');
+  }
+  if (!st.note) {
+    const fl = failures.length ? ` Failed steps: ${failures.join(', ')} (service unavailable); customer NOT informed.` : '';
+    const r = await attempt(() => ctx.effect('teamchat_post', { channel: CHAN, text: `Ticket ${ticketId} needs a person: ${why}. Customer asked for ${ask}. No money moved, no refund issued.${ign}${fl} Rules ${R}.` }, { key: `handoff:${ticketId}`, attempts: 3 }));
+    st.note = r.ok; if (!r.ok) failures.push('internal note');
   }
   st.started = true; st.why = why;
   await ctx.state.set(`handoff:${ticketId}`, st);
