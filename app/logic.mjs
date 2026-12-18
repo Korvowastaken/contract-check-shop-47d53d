@@ -1,0 +1,123 @@
+// Contract check shop refunds: refund what the ticket asks for, tell the customer.
+const CHAN = 'refund-approvals';
+
+function num(...vs) { for (const v of vs) if (typeof v === 'number' && isFinite(v)) return v; return null; }
+
+function parseAmount(text) {
+  const m = text.match(/(?:\$|usd\s*|€|£)\s*(\d+(?:[.,]\d{1,2})?)|(\d+(?:[.,]\d{1,2})?)\s*(?:\$|usd|dollars|eur|euros|€|£)|refund\s+(?:of\s+)?(\d+(?:\.\d{1,2})?)/i);
+  if (!m) return null;
+  const s = (m[1] || m[2] || m[3]).replace(',', '.');
+  return parseFloat(s);
+}
+const wantsFull = (t) => /\b(full refund|refund (it )?(all|in full|everything)|entire|whole (amount|order)|all of it|everything)\b/i.test(t);
+
+async function handOff(ctx, ticketId, why, rules) {
+  await ctx.effect('teamchat_post', { channel: CHAN, text: `Ticket ${ticketId} needs a person: ${why} (${rules})` }, { key: `handoff:${ticketId}` });
+  return { status: 'handled', summary: `Handed ticket ${ticketId} to a person without moving money: ${why}. Rules ${rules}.` };
+}
+
+async function finish(ctx, ticketId, orderId, cents, rules) {
+  await ctx.effect('helpdesk_reply', { ticket_id: ticketId, text: `Your refund of ${ctx.money.fmt(cents)} for order ${orderId} has been confirmed.` }, { key: `reply:${ticketId}:final` });
+  await ctx.effect('teamchat_post', { channel: CHAN, text: `Ticket ${ticketId}: refunded ${ctx.money.fmt(cents)} on ${orderId}. Rules ${rules}.` }, { key: `note:${ticketId}:final` });
+  await ctx.effect('helpdesk_set_status', { ticket_id: ticketId, status: 'solved' }, { key: `status:${ticketId}:solved` });
+}
+
+async function ticketCreated(delivery, ctx) {
+  const p = delivery.payload || {};
+  const ticketId = p.ticket_id;
+  if (!ticketId) return { status: 'rejected', summary: 'ticket.created without ticket_id' };
+  return ctx.lock(`ticket:${ticketId}`, async () => {
+    const done = await ctx.state.get(`done:${ticketId}`);
+    if (done) return { status: 'handled', summary: `Ticket ${ticketId} already processed (R6).` };
+
+    let t;
+    try { t = await ctx.call('helpdesk_get_ticket', { ticket_id: ticketId }); }
+    catch (e) { return handOff(ctx, ticketId, 'ticket could not be read', 'R3, R6'); }
+    if (t.merged_into) return { status: 'handled', summary: `Ticket ${ticketId} merged into ${t.merged_into}; nothing to do (R6).` };
+    const text = String(t.text || t.ticket?.text || '');
+
+    // order lookup: payload hint, then text
+    const cands = [p.order_id, t.ticket?.order_id, t.order_id, ...(text.match(/\b[A-Z]{1,3}-\d+\b/g) || [])].filter(Boolean);
+    let order = null, orderId = null;
+    for (const c of cands) {
+      try { order = await ctx.call('payments_get', { order_id: c }); orderId = c; break; } catch (e) { /* try next */ }
+    }
+    if (!order) return handOff(ctx, ticketId, 'order or payment information not found', 'R2, R3');
+    const o = order.order || order;
+    const remW = num(o.remaining, o.remaining_amount, o.refundable);
+    const paidW = num(o.paid, o.paid_amount);
+    const refW = num(o.refunded, o.refunded_amount) ?? 0;
+    const credW = num(o.credited, o.credited_amount) ?? 0;
+    const remaining = ctx.money.fromWorld ? ctx.money.fromWorld(remW ?? ((paidW ?? 0) - refW - credW)) : (remW ?? 0);
+    if (remW == null && paidW == null) return handOff(ctx, ticketId, 'payment amounts unverifiable', 'R2, R3');
+
+    // amount
+    let cents = null;
+    let a = parseAmount(text);
+    if (a == null && !wantsFull(text)) {
+      const r = await ctx.read({ text, schema: { type: 'object', properties: { amount: { type: ['number', 'null'] }, full_refund: { type: ['boolean', 'null'] } } }, instructions: 'Extract the refund amount requested (number) or whether a full refund is requested.' });
+      if (r && typeof r.amount === 'number') a = r.amount;
+      else if (r && r.full_refund === true) a = null;
+      else if (!r || r.amount == null) { if (!(r && r.full_refund)) return handOff(ctx, ticketId, 'refund amount ambiguous', 'R2'); }
+    }
+    cents = a != null ? ctx.money.toCents(a) : remaining;
+    if (cents <= 0 || remaining <= 0) return handOff(ctx, ticketId, 'nothing refundable or amount invalid', 'R2');
+    if (cents > remaining) return handOff(ctx, ticketId, `requested ${ctx.money.fmt(cents)} exceeds remaining ${ctx.money.fmt(remaining)}`, 'R2, R7');
+
+    let res;
+    try {
+      res = await ctx.effect('payments_refund', { order_id: orderId, amount: ctx.money.toWorld(cents), reason: `Ticket ${ticketId}` }, { key: `refund:${ticketId}`, attempts: 3 });
+    } catch (e) {
+      return handOff(ctx, ticketId, 'refund outcome uncertain or failed; reconcile before retry', 'R3, R7');
+    }
+    const r = res?.refund || res || {};
+    const st = String(r.status || '').toLowerCase();
+    if (/fail|refus|error|exceeds/.test(st) || r.error) return handOff(ctx, ticketId, `refund failed (${r.error || st})`, 'R5, R7');
+    await ctx.state.set(`done:${ticketId}`, { orderId, cents });
+    const rid = r.refund_id || r.id;
+    if (/settled|completed|succeeded/.test(st)) {
+      await finish(ctx, ticketId, orderId, cents, 'R1, R4, R5');
+      return { status: 'handled', summary: `Refunded ${ctx.money.fmt(cents)} on ${orderId}, customer told, ticket solved (R1, R4, R5, R6).` };
+    }
+    if (rid) await ctx.state.set(`refund:${rid}`, { ticketId, orderId, cents });
+    await ctx.state.set(`pending:${orderId}`, { ticketId, orderId, cents });
+    await ctx.effect('helpdesk_reply', { ticket_id: ticketId, text: `We have submitted your refund of ${ctx.money.fmt(cents)} for order ${orderId}. It is pending and will settle shortly.` }, { key: `reply:${ticketId}:pending` });
+    await ctx.effect('helpdesk_set_status', { ticket_id: ticketId, status: 'pending' }, { key: `status:${ticketId}:pending` });
+    return { status: 'handled', summary: `Refund of ${ctx.money.fmt(cents)} on ${orderId} submitted, pending settlement (R1, R4, R5, R6).` };
+  });
+}
+
+async function settled(delivery, ctx) {
+  const p = delivery.payload || {};
+  const rec = (p.refund_id && await ctx.state.get(`refund:${p.refund_id}`)) || (p.order_id && await ctx.state.get(`pending:${p.order_id}`));
+  if (!rec) return { status: 'handled', summary: 'Settlement with no matching ticket; nothing to do.' };
+  const failed = /fail/i.test(String(p.status || p.outcome || ''));
+  if (failed) return handOff(ctx, rec.ticketId, 'refund settlement failed', 'R5, R7');
+  await finish(ctx, rec.ticketId, rec.orderId, rec.cents, 'R4, R5');
+  return { status: 'handled', summary: `Refund settled for ticket ${rec.ticketId}; closed (R4, R5).` };
+}
+
+async function approvalDecided(delivery, ctx) {
+  const p = delivery.payload || {};
+  const ap = p.approval_id && ctx.approvals.get(p.approval_id);
+  if (!ap) {
+    await ctx.effect('teamchat_post', { channel: CHAN, text: `Unmatched approval decision ${p.approval_id || ''} (R6)` }, { key: `unmatched:${p.approval_id || p.event_id}` });
+    return { status: 'handled', summary: 'Approval decision matches no pending approval; referred to a person (R6).' };
+  }
+  const d = await ctx.approvals.decide(p.approval_id, p.decision, p.event_id);
+  if (d && d.first === false) return { status: 'handled', summary: 'Duplicate approval decision ignored (R6).' };
+  return handOff(ctx, ap.subject || p.subject, 'no approval mechanism is configured for refunds', 'R3');
+}
+
+export async function handle(delivery, ctx) {
+  const k = delivery.kind;
+  if (k === 'ticket.created') return ticketCreated(delivery, ctx);
+  if (k === 'approval.decided') return approvalDecided(delivery, ctx);
+  if (k === 'refund.settled') return settled(delivery, ctx);
+  if (k.startsWith('schedule.')) return { status: 'handled', summary: 'No scheduled jobs defined; nothing to do.' };
+  return { status: 'rejected', summary: `Unknown delivery kind ${k}.` };
+}
+
+export async function onError(delivery, ctx, error) {
+  return { status: 'handled', summary: `Error ${error?.message}; left for a person (R7).` };
+}

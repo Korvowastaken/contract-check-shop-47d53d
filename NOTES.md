@@ -1,0 +1,5 @@
+- Wrote app/logic.mjs: ticket.created (refund requested amount/full via payments_refund, key refund:<ticket>), refund.settled, approval.decided (unmatched/no mechanism -> person), schedule.* handled, unknown rejected.
+- No approval limit in mold; refunds above remaining, ambiguous amount, missing order -> hand off via teamchat_post, no money.
+- Pending refunds stored in ctx.state (refund:<id>, pending:<order>) and closed on refund.settled.
+- Test: tests/basic.test.mjs (run `node --test tests/basic.test.mjs`; `node --test tests/` failed to resolve the dir here).
+- Open: order/refund field names are guessed (remaining/paid/refunded); refund.settled payload shape unverified.
