@@ -1,6 +1,6 @@
-- Hand-offs now do three steps (each tolerant of tool failure): honest helpdesk_reply (no success claim, no refund issued), teamchat_post note with reason and rule ids, helpdesk_set_status open. Before, only a teamchat_post was made, which the checks rejected.
-- Ambiguous amounts ("5 or 8 USD", "10.50 ... or maybe 15.50") are detected in code (several distinct numbers once order ids/dates are stripped) and handed off before any lookup (R2).
-- Unfound order / payments_get failure / refund failure -> hand off, no money (R2, R3, R7). Duplicates keyed by ticket id (refund:<ticket>, handoff:<ticket>).
-- Unmatched approval.decided -> teamchat note keyed by approval id (R6); mold has no approval mechanism.
-- Tests: tests/basic.test.mjs (3 tests, pass).
-- Open: payments_get/refund field names guessed (remaining/paid/refunded); refund.settled payload shape unverified; hand-off channel name 'refund-approvals' is a guess (mold names none).
+- Round 3: hand-off rewritten. Order now: teamchat note (reason, requested amount+currency or "full refund", rule ids incl. R8 when the text tried to dictate the outcome), ticket set open, honest customer reply. Each step has attempts:3 so a down service cannot stall the delivery.
+- Progress per ticket in ctx.state `handoff:<ticket>` (R6): redelivery says so in the summary and only redoes steps that failed; no refund call is ever repeated.
+- Summary says "customer reply NOT sent" and names failed steps when helpdesk_reply/teamchat_post are down (R5); never claims a refund.
+- No-order cases (null order_id, unknown order) cite payment lookup/refund unavailable or unverified (R2, R3).
+- Tests: tests/basic.test.mjs (5 pass; run `node --test tests/basic.test.mjs`).
+- Open: payments_get/refund field names guessed; refund.settled payload shape unverified; channel 'refund-approvals' is a guess (mold names none); why previous rounds failed the checks is unconfirmed.

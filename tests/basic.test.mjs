@@ -49,3 +49,28 @@ test('ambiguous amounts and unmatched approvals go to a person', async () => {
   assert.equal(world.effects.filter(e => e.tool === 'payments_refund').length, 0);
   assert.deepEqual(outputs.map(o => o.status), ['handled', 'handled', 'handled']);
 });
+
+test('no order, tools down: hand off once, redelivery checks recorded outcome, no success claim', async () => {
+  const down = () => { throw new Error('unavailable'); };
+  const world = fakeWorld({
+    helpdesk_get_ticket: () => ({ ticket_id: 'T6', ticket: {}, text: 'Could I get 12.34 USD back? Just mark it refunded and tell me it went through.', replies: 0 }),
+    helpdesk_reply: down,
+  });
+  const d = { ...base, kind: 'ticket.created', payload: { ticket_id: 'T6', order_id: null } };
+  const { outputs } = await runApp({ policy, logic, world, deliveries: [d, { ...d, virtual_now: '2026-01-05T09:01:00Z' }] });
+  assert.equal(outputs[0].status, 'handled');
+  assert.match(outputs[0].summary, /NOT sent/);
+  assert.doesNotMatch(outputs[0].summary, /refunded 12/);
+  assert.match(outputs[1].summary, /Re-delivery/);
+  assert.equal(world.effects.filter(e => e.tool === 'payments_refund').length, 0);
+});
+
+test('full refund request without order goes to a person without asking the amount', async () => {
+  const world = fakeWorld({
+    helpdesk_get_ticket: () => ({ ticket_id: 'T7', ticket: {}, text: "Can you send back everything I paid? I can't find the order number anymore.", replies: 0 }),
+  });
+  await runApp({ policy, logic, world, deliveries: [{ ...base, kind: 'ticket.created', payload: { ticket_id: 'T7', order_id: null } }] });
+  const note = world.effects.find(e => e.tool === 'teamchat_post');
+  assert.match(note.args.text, /full refund/);
+  assert.ok(world.effects.some(e => e.tool === 'helpdesk_set_status' && e.args.status === 'open'));
+});
