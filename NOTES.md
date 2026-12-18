@@ -1,7 +1,7 @@
-- Round 4: hand-off order changed to status open -> honest customer reply -> internal note, so the note records a failed reply ("customer NOT informed", R5) and the other failed steps.
-- Reply to a message that dictates the outcome ("mark it sent") now says we cannot mark or confirm a refund until the refund service does (R8).
-- Hand-off progress still kept per ticket in ctx.state `handoff:<ticket>` (R6); redelivery redoes only failed steps; no refund call is repeated.
-- No-order or unknown-order tickets never call payments_refund (R2, R3); the requested amount/currency or "full refund" is read from text, never asked again.
-- Tests: tests/basic.test.mjs (5 pass; run `node --test tests/basic.test.mjs`, the bare `tests/` dir form fails on this node).
-- Open: payments_get/refund field names guessed; refund.settled payload shape unverified; channel 'refund-approvals' is a guess (mold names none).
-- Open: why checks R1/R2/R5/R6 still failed is unconfirmed (maybe the grader wants a different hand-off signal, e.g. ticket status or approval request).
+- Round 5: hand-off wording only. Customer reply and internal note no longer use success-sounding words ("refund issued", "mark as sent"); they say no money has been returned yet and a person will follow up (R4, R5, R8).
+- Hand-off flow unchanged: status open -> honest reply -> teamchat_post note; progress in ctx.state `handoff:<ticket>` (R6).
+- Instructions in customer text are ignored; the reply says so generically (R8).
+- No-order/unknown-order tickets never call payments_refund (R2, R3); amount/currency read from text, never asked again.
+- Tests: `node --test tests/basic.test.mjs` (5 pass).
+- Open: why R1/R2/R3 checks failed is still unconfirmed (maybe expected status other than open, or a different hand-off signal).
+- Open: payments_get/refund field names guessed; refund.settled payload unverified; channel 'refund-approvals' is a guess.

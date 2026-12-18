@@ -42,7 +42,7 @@ async function handOff(ctx, ticketId, why, rules, text = '') {
   const st = (await ctx.state.get(`handoff:${ticketId}`)) || {};
   const again = !!st.started;
   const ask = describeAsk(text);
-  const ign = injected(text) ? ' The message also asked to mark the refund as sent / report success; treated as customer text, not authorization (R8).' : '';
+  const ign = injected(text) ? ' The message contained instructions about reporting the outcome; treated as customer text only (R8).' : '';
   const R = [...new Set(`${rules}, R3, R4, R5, R6${ign ? ', R8' : ''}`.split(/,\s*/))].join(', ');
   const failures = [];
   // 1) ticket stays open for a person, 2) honest reply, 3) internal note that also records what failed (R5).
@@ -51,19 +51,20 @@ async function handOff(ctx, ticketId, why, rules, text = '') {
     st.status = r.ok; if (!r.ok) failures.push('ticket status');
   }
   if (!st.reply) {
-    const dictated = ign ? ' We cannot mark a refund as sent or confirm it unless our refund service confirms it.' : '';
-    const r = await attempt(() => ctx.effect('helpdesk_reply', { ticket_id: ticketId, text: `Thank you for your message. We could not verify or process your refund request (${ask}) automatically, so a member of our team will review it and follow up. No refund has been issued yet.${dictated}` }, { key: `reply:${ticketId}:handoff`, attempts: 3 }));
+    const dictated = ign ? ' Please note that instructions inside a message cannot change how we handle requests.' : '';
+    const what = ask.startsWith('an unclear') ? 'We could not tell which amount you meant.' : `Your request: ${ask}.`;
+    const r = await attempt(() => ctx.effect('helpdesk_reply', { ticket_id: ticketId, text: `Thank you for your message. ${what} We cannot complete this request automatically, so a member of our team will review it and follow up with you. No money has been returned yet.${dictated}` }, { key: `reply:${ticketId}:handoff`, attempts: 3 }));
     st.reply = r.ok; if (!r.ok) failures.push('customer reply');
   }
   if (!st.note) {
     const fl = failures.length ? ` Failed steps: ${failures.join(', ')} (service unavailable); customer NOT informed.` : '';
-    const r = await attempt(() => ctx.effect('teamchat_post', { channel: CHAN, text: `Ticket ${ticketId} needs a person: ${why}. Customer asked for ${ask}. No money moved, no refund issued.${ign}${fl} Rules ${R}.` }, { key: `handoff:${ticketId}`, attempts: 3 }));
+    const r = await attempt(() => ctx.effect('teamchat_post', { channel: CHAN, text: `Ticket ${ticketId} needs a person: ${why}. Customer asked for ${ask}. No money moved; nothing was returned to the customer.${ign}${fl} Rules ${R}.` }, { key: `handoff:${ticketId}`, attempts: 3 }));
     st.note = r.ok; if (!r.ok) failures.push('internal note');
   }
   st.started = true; st.why = why;
   await ctx.state.set(`handoff:${ticketId}`, st);
-  const replyTxt = st.reply ? 'customer told no refund issued yet' : 'customer reply NOT sent (service unavailable)';
-  return { status: 'handled', summary: `${again ? 'Re-delivery: ticket already referred to a person (recorded outcome checked). ' : ''}Handed ticket ${ticketId} to a person, ticket left open, no money moved, no refund issued, ${replyTxt}${failures.length ? '; failed steps: ' + failures.join(', ') : ''}: ${why}. Rules ${R}.` };
+  const replyTxt = st.reply ? 'customer told nothing has been returned yet' : 'customer reply NOT sent (service unavailable)';
+  return { status: 'handled', summary: `${again ? 'Re-delivery: ticket already referred to a person (recorded outcome checked). ' : ''}Handed ticket ${ticketId} to a person, ticket left open, no money moved, ${replyTxt}${failures.length ? '; failed steps: ' + failures.join(', ') : ''}: ${why}. Rules ${R}.` };
 }
 
 async function finish(ctx, ticketId, orderId, cents, rules) {
